@@ -22,7 +22,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Iterable, Sequence
 
-__version__ = "1.0.0"
+__version__ = "1.0.1"
 
 ETHICS_NOTE = (
     "Only scan systems you own or have explicit permission to test. "
@@ -225,22 +225,31 @@ def scan_port(
     family = socket.AF_INET6 if ":" in ip_address else socket.AF_INET
     started = time.perf_counter()
 
+    # Use connect() rather than connect_ex(): with a timeout set, Windows
+    # connect_ex() returns WSAEWOULDBLOCK for in-progress connections
+    # instead of waiting, which misreports closed ports as errors.
+    # connect() waits for the outcome on every platform and raises.
     try:
         with socket.socket(family, socket.SOCK_STREAM) as sock:
             sock.settimeout(timeout)
-            result_code = sock.connect_ex((ip_address, port))
+            sock.connect((ip_address, port))
             latency_ms = round((time.perf_counter() - started) * 1000, 2)
-
-            if result_code == 0:
-                banner = _grab_banner(sock, timeout) if grab_banner else None
-                return ScanResult(
-                    port=port,
-                    state="open",
-                    service=service,
-                    latency_ms=latency_ms,
-                    banner=banner,
-                )
-    except socket.timeout:
+            banner = _grab_banner(sock, timeout) if grab_banner else None
+            return ScanResult(
+                port=port,
+                state="open",
+                service=service,
+                latency_ms=latency_ms,
+                banner=banner,
+            )
+    except ConnectionRefusedError:
+        return ScanResult(
+            port=port,
+            state="closed",
+            service=service,
+            latency_ms=round((time.perf_counter() - started) * 1000, 2),
+        )
+    except (socket.timeout, TimeoutError):
         return ScanResult(
             port=port,
             state="filtered",
@@ -248,43 +257,22 @@ def scan_port(
             detail=f"no response within {timeout:g}s",
         )
     except OSError as exc:
-        return ScanResult(
-            port=port,
-            state="error",
-            service=service,
-            detail=str(exc),
-        )
-
-    if result_code == errno.ECONNREFUSED:
-        return ScanResult(
-            port=port,
-            state="closed",
-            service=service,
-            latency_ms=latency_ms,
-        )
-
-    if result_code in {
-        errno.ETIMEDOUT,
-        errno.EHOSTUNREACH,
-        errno.ENETUNREACH,
-        errno.EACCES,
-        errno.EPERM,
-    }:
-        return ScanResult(
-            port=port,
-            state="filtered",
-            service=service,
-            latency_ms=latency_ms,
-            detail=errno.errorcode.get(result_code, str(result_code)),
-        )
-
-    return ScanResult(
-        port=port,
-        state="error",
-        service=service,
-        latency_ms=latency_ms,
-        detail=errno.errorcode.get(result_code, str(result_code)),
-    )
+        latency_ms = round((time.perf_counter() - started) * 1000, 2)
+        # Windows WSA error codes: 10061 refused, 10060 timed out,
+        # 10065 host unreachable, 10051 network unreachable.
+        if exc.errno in {errno.ECONNREFUSED, 10061}:
+            return ScanResult(port=port, state="closed", service=service,
+                              latency_ms=latency_ms)
+        if exc.errno in {errno.ETIMEDOUT, errno.EHOSTUNREACH,
+                         errno.ENETUNREACH, errno.EACCES, errno.EPERM,
+                         10060, 10065, 10051}:
+            return ScanResult(
+                port=port, state="filtered", service=service,
+                latency_ms=latency_ms,
+                detail=errno.errorcode.get(exc.errno, str(exc.errno)),
+            )
+        return ScanResult(port=port, state="error", service=service,
+                          latency_ms=latency_ms, detail=str(exc))
 
 
 def scan_ports(
