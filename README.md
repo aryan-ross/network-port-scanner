@@ -101,6 +101,47 @@ Scanned 3 port(s) in 0.01s: 1 open, 2 closed.
 
 Your output will differ depending on which services are actually running.
 
+## Real-world test: Windows laptop
+
+A scan of the author's own Windows laptop (`python scanner.py 127.0.0.1`,
+20 December 2026) found 2 open ports and 17 filtered:
+
+```text
+Scan report for 127.0.0.1 (127.0.0.1)
+PORT      STATE       SERVICE         BANNER / DETAIL
+------------------------------------------------------------------------
+21        filtered    ftp             no response within 1s
+22        filtered    ssh             no response within 1s
+23        filtered    telnet          no response within 1s
+25        filtered    smtp            no response within 1s
+53        filtered    domain          no response within 1s
+80        filtered    http            no response within 1s
+110       filtered    pop3            no response within 1s
+143       filtered    imap            no response within 1s
+443       filtered    https           no response within 1s
+445       open        microsoft-ds
+993       filtered    imaps           no response within 1s
+995       filtered    pop3s           no response within 1s
+1723      filtered    pptp            no response within 1s
+3306      open        unknown
+3389      filtered    ms-wbt-server   no response within 1s
+5432      filtered    unknown         no response within 1s
+5900      filtered    unknown         no response within 1s
+8080      filtered    unknown         no response within 1s
+8443      filtered    unknown         no response within 1s
+------------------------------------------------------------------------
+Scanned 19 port(s) in 1.04s: 2 open, 17 filtered.
+```
+
+Port 445 is Windows file sharing (SMB) and 3306 is a local MySQL server.
+The filtered ports are Windows Firewall silently dropping connection
+attempts instead of refusing them — a good default security posture.
+
+This test also caught a real bug: v1.0.0 used `connect_ex()`, which on
+Windows with a timeout returns `WSAEWOULDBLOCK` instead of waiting, so
+closed ports were misreported as errors. Fixed in v1.0.1 by switching to
+`connect()`, which waits for the outcome on every platform.
+
 ## How it works
 
 For each port, the scanner opens a normal TCP socket and calls `connect()`
